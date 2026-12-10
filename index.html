@@ -166,6 +166,7 @@ body:not(.board-only) .st-table{display:none}
 .ptab .ok,.ptab .no2{margin-left:4px;font-weight:800}
 @media(prefers-reduced-motion:reduce){.pod .step{animation:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+#sendRow,#hostBox,#pchips,#hostPicks,#modeBtn,#modeHelp{display:none!important}
 </style>
 </head>
 <body>
@@ -206,8 +207,9 @@ body:not(.board-only) .st-table{display:none}
   <div class="phead"><h2>Players and scoreboard</h2><span class="sync" id="sync">Connecting…</span></div>
   <ol class="how" id="how">
     <li>Type your name and tap <b>Start playing</b>.</li>
-    <li>Tap your winner in each seat below. Your picks are saved on your phone.</li>
-    <li>Tap <b>Send my picks</b> and paste the code to the game host on WhatsApp. They add you to the scoreboard.</li>
+    <li>Tap your winner in each of the 53 contested seats below. Picks save automatically, and nobody else can see them.</li>
+    <li>The scoreboard shows every player's name now. Scores and the winners appear after the official results on 12 Dec.</li>
+    <li>Play on the same phone and browser — that's how the game remembers you.</li>
   </ol>
   <form class="tools" id="addForm">
     <input id="newName" maxlength="24" autocomplete="off" placeholder="Your name, e.g. Aisyah" aria-label="Your name">
@@ -277,76 +279,54 @@ function decode(txt){const m=String(txt).trim().match(/PRN13\|([^|\n]{1,40})\|([
   const picks={};[...m[2]].forEach((c,i)=>{if(UNLET[c])picks[i+1]=UNLET[c]});const name=cleanName(m[1]);return name?{name,picks}:null}
 
 /* ---------- state ---------- */
-/* role: owner (host) | member (signed-in, writes own) | viewer (plays on this device, sends a code) */
-/* privacy: players/{id} = public {name,created,n}; picks/{id} = private picks (host + that player only); standings/live = public scores written by the host's page */
-let uno=new Set(),role="viewer",db=null,uid=null,players={},picksMap={},stRows=[],actual={},view=null,filter="all",results=false;
+/* Names, private picks and official results live in the host's Google Sheet (Apps Script web app). */
+const API="https://script.google.com/macros/s/AKfycbxjsd-zdq68VCU8WXZqeXT2chWTzGx3KjQT_M1qxMH6xXt6OOk7LO6EqWxk4uG162-1/exec";
+let uno=new Set(),role="viewer",db=null,uid=null,players={},picksMap={},stRows=[],actual={},view=null,filter="all",results=false,locked=false;
 const seedUno=()=>S.forEach(x=>{if(x.c.length===1){actual[x.n]=x.c[0][0];uno.add(x.n)}});seedUno();
-let draft=lsGet("prn13-draft",null);if(draft){draft={name:cleanName(draft.name),picks:clean(draft.picks)};if(!draft.name)draft=null}if(!draft){const o=lsGet("prn13-picks",null);if(o&&Object.keys(o).length)draft={name:"Me",picks:o}}
-const owner=()=>role==="owner";
-const myId=()=>role==="member"?uid:role==="viewer"?"__me":null;
-function canPick(id){if(!id)return false;if(role==="owner")return!!players[id];return id===myId()}
+let draft=null,me=lsGet("prn13-me2",null);
+const owner=()=>false;
+const myId=()=>role==="member"?uid:null;
+function canPick(id){return!!id&&id===myId()}
 const pk=id=>picksMap[id]||{};
-function all(){const o={};for(const id in players)o[id]={...players[id],picks:pk(id)};
-  if(role==="viewer"&&draft){const same=Object.values(players).some(p=>p.name.toLowerCase()===draft.name.toLowerCase());o.__me={name:draft.name,picks:draft.picks,created:9e15,unsent:!same,n:0}}return o}
+function all(){const o={};for(const id in players)o[id]={...players[id],picks:pk(id)};return o}
+if(me&&me.id&&me.token){role="member";uid=me.id;view=uid;players[uid]={name:cleanName(me.name)||"Me",created:0,n:0};picksMap[uid]=clean(lsGet("prn13-mypicks",{}))}else me=null;
 
-/* ---------- shared store ---------- */
-const Q={};
-function put(path,data){if(!db)return;const q=Q[path]||(Q[path]={busy:false});q.data=data;if(q.busy){q.dirty=true;return}run(path)}
-async function run(path){const q=Q[path];q.busy=true;q.dirty=false;const d=q.data;
-  try{d===null?await db.doc(path).delete():await db.doc(path).set(d)}
-  catch(e){if(e&&e.code==="unavailable"){await new Promise(r=>setTimeout(r,500+Math.random()*600));try{d===null?await db.doc(path).delete():await db.doc(path).set(d)}catch(e2){fail(e2,path)}}else fail(e,path)}
-  q.busy=false;if(q.dirty)run(path)}
-function fail(e,path){const c=e&&e.code;
-  if(c==="invalid_argument"&&role==="member"&&(path==="players/"+uid||path==="picks/"+uid)){const p=players[uid];role="viewer";if(p){draft={name:p.name,picks:pk(uid)};lsSet("prn13-draft",draft);delete players[uid]}view="__me";render();toast("Your picks are saved on this phone — tap Send my picks");return}
-  if(path==="standings/live")return;
-  toast(c==="invalid_argument"?"You don't have permission to change that":c==="quota_exceeded"?"The game is full":"Couldn't save — check your connection")}
-const pending=path=>Q[path]&&(Q[path].busy||Q[path].dirty);
+/* ---------- server ---------- */
+const put=()=>{};
+async function call(body){const r=await fetch(API,{method:"POST",body:JSON.stringify(body)});const j=await r.json();if(j.error)throw new Error(j.error);return j}
 function setSync(t,live){const s=$("sync");s.textContent=t;s.classList.toggle("live",!!live)}
-function savePlayer(id){const p=players[id];put("players/"+id,{name:p.name,created:p.created,n:nPick(pk(id))});put("picks/"+id,{picks:pk(id)})}
-
-setTimeout(async()=>{
-  setSync("Connecting…");render();
-  const timer=setTimeout(()=>{if(!db)setSync("Scoreboard can't be reached yet")},10000);
-  try{db=await claude.use("db")}catch(e){db=null}
-  if(!db){clearTimeout(timer);setSync("Sign in to Claude to see the live scoreboard");view=draft?"__me":null;render();return}
-  let user=null;try{user=await claude.use("user")}catch(e){}
-  let isO=false,w=null;
-  if(user){try{isO=!!(await user.isOwner())}catch(e){}try{w=await user.can("data.write")}catch(e){}try{uid=await user.id()}catch(e){}}
-  role=isO?"owner":(w!==false&&uid)?"member":"viewer";
-  players={};picksMap={};actual={};seedUno();view=role==="viewer"?(draft?"__me":null):role==="member"?uid:lsGet("prn13-me",null);render();
-  let gotP=false,gotR=false;const ok=()=>{if(gotP&&gotR){clearTimeout(timer);setSync(owner()?"Live · you are the host":"Live scoreboard",true)}};
-  db.collection("players").onSnapshot(snap=>{
-    const next={};snap.docs.forEach(d=>{const v=d.data()||{};const path="players/"+d.id;
-      next[d.id]=pending(path)&&players[d.id]?players[d.id]:{name:cleanName(v.name)||"Player",created:+v.created||0,n:+v.n||0}});
-    for(const id in players)if(pending("players/"+id)&&!next[id]&&Q["players/"+id].data)next[id]=players[id];
-    players=next;if(role==="member"&&view==null&&players[uid])view=uid;
-    if(!snap.metadata.fromCache){gotP=true;ok()}render()},e=>{clearTimeout(timer);setSync("Scoreboard unavailable")});
-  if(role!=="viewer")db.collection("picks").onSnapshot(snap=>{
-    const next={};snap.docs.forEach(d=>{const path="picks/"+d.id;next[d.id]=pending(path)&&picksMap[d.id]?picksMap[d.id]:clean((d.data()||{}).picks)});
-    for(const id in picksMap)if(pending("picks/"+id)&&!next[id])next[id]=picksMap[id];
-    picksMap=next;render()},e=>{});
-  db.doc("standings/live").onSnapshot(d=>{const v=d.exists?(d.data()||{}):{};stRows=Array.isArray(v.rows)?v.rows.slice(0,500).map(r=>({id:String(r.id||""),name:cleanName(r.name)||"Player",picks:Math.max(0,+r.picks||0),hit:Math.max(0,+r.hit||0),dec:Math.max(0,+r.dec||0)})):[];render()},e=>{});
-  db.doc("results/actual").onSnapshot(d=>{if(!pending("results/actual")){const v=d.exists?(d.data()||{}):{};actual=clean(v.winners);uno=new Set((Array.isArray(v.uno)?v.uno:[]).map(Number).filter(n=>n>=1&&n<=82&&actual[n]));seedUno()}
-    if(!d.metadata.fromCache){gotR=true;ok()}render()},e=>{});
-},0);
+let saveT=null,saving=false,dirty=false;
+function savePlayer(){lsSet("prn13-mypicks",pk(uid));clearTimeout(saveT);saveT=setTimeout(flush,700)}
+async function flush(){saveT=null;if(!me)return;if(saving){dirty=true;return}saving=true;dirty=false;setSync("Saving…");
+  try{await call({action:"save",token:me.token,picks:pk(uid)});setSync("Saved · live scoreboard",true)}
+  catch(e){if(e.message==="locked"){locked=true;toast("Picks are closed");load()}else{setSync("Not saved yet — check your connection");toast("Couldn't save — check your connection")}}
+  saving=false;if(dirty)flush()}
+function apply(j){
+  locked=!!j.locked;actual={};uno=new Set();seedUno();const w=clean(j.winners||{});for(const n in w)actual[n]=w[n];
+  const np={};stRows=[];(j.players||[]).forEach(p=>{const id=String(p.id);np[id]={name:cleanName(p.name)||"Player",created:+p.created||0,n:+p.n||0};stRows.push({id,name:np[id].name,picks:+p.n||0,hit:+p.hit||0,dec:+p.dec||0})});
+  if(role==="member"&&j.me===null){role="viewer";uid=null;view=null;me=null;lsSet("prn13-me2",null);toast("Your name was removed by the host — please join again")}
+  else if(role==="member"&&j.me){if(!saving&&!dirty&&!saveT)picksMap[uid]=clean(j.me.picks);me.name=j.me.name}
+  players=np;if(role==="member"&&!players[uid])players[uid]={name:me.name,created:Date.now(),n:nPick(pk(uid))};
+  render()}
+let loading=false;
+async function load(){if(!API.startsWith("https://")||loading)return;loading=true;
+  try{apply(await call({action:"state",token:me?me.token:""}));setSync(locked?"Picks closed · live scoreboard":"Live scoreboard",true)}
+  catch(e){setSync("Scoreboard can't be reached right now")}loading=false}
+setTimeout(()=>{setSync("Connecting…");render();load();setInterval(()=>{if(!document.hidden)load()},30000)},0);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)load()});
 
 /* ---------- actions ---------- */
 const slug=n=>"c-"+n.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,40)+"-"+[...n].reduce((h,c)=>(h*31+c.charCodeAt(0))>>>0,7).toString(36);
-function start(name){name=cleanName(name);if(!name){$("newName").focus();return}
-  const taken=Object.entries(players).find(([id,p])=>p.name.toLowerCase()===name.toLowerCase());
-  if(role==="viewer"){draft={name,picks:draft?draft.picks:{}};lsSet("prn13-draft",draft);view="__me";render();toast(`Hi ${name}! Tap your winners below`);return}
-  if(!db){toast("The game can't be reached yet");return}
-  if(role==="member"){if(taken&&taken[0]!==uid){toast("That name is taken");return}
-    players[uid]={name,created:players[uid]?players[uid].created:Date.now(),n:0};view=uid;savePlayer(uid);render();toast(`Hi ${name}! Tap your winners below`);return}
-  if(taken){toast("That name is taken");return}
-  const id=db.collection("players").doc().id;
-  players[id]={name,created:Date.now(),n:0};picksMap[id]={};view=id;lsSet("prn13-me",id);savePlayer(id);render();toast(`${name} added`)}
+async function start(name){name=cleanName(name);if(!name){$("newName").focus();return}
+  if(locked){toast("Sorry, picks are closed");return}
+  $("addBtn").disabled=true;$("addBtn").textContent="Joining…";
+  try{const j=await call({action:"register",name});me={token:j.token,id:String(j.id),name:j.name};lsSet("prn13-me2",me);lsSet("prn13-mypicks",{});
+    role="member";uid=me.id;view=uid;players[uid]={name:j.name,created:Date.now(),n:0};picksMap[uid]={};$("newName").value="";render();toast(`Hi ${j.name}! Tap your winners below`);load()}
+  catch(e){toast(e.message==="taken"?"That name is taken — add your surname or a number":e.message==="locked"?"Sorry, picks are closed":"Couldn't join — check your connection and try again")}
+  $("addBtn").disabled=false;$("addBtn").textContent="Start playing"}
 function pick(n,p){
-  if(results){if(!owner()){toast("Only the game host enters results");return}
-    if(uno.has(n)){toast("This seat was won unopposed");return}
-    if(actual[n]===p)delete actual[n];else actual[n]=p;put("results/actual",{winners:{...actual},uno:[...uno]});render();return}
   if(actual[n]){toast(uno.has(n)?"Already won unopposed — nothing to guess here":"This seat is already decided");return}
-  if(view==="__me"&&role==="viewer"&&draft){if(draft.picks[n]===p)delete draft.picks[n];else draft.picks[n]=p;lsSet("prn13-draft",draft);render();return}
+  if(locked){toast("Picks are closed — results are coming in");return}
   if(!view||!canPick(view)){toast("Type your name and tap Start playing first");$("newName").focus();return}
   const m={...pk(view)};if(m[n]===p)delete m[n];else m[n]=p;picksMap[view]=m;savePlayer(view);render()}
 let armedDel=null;
@@ -483,7 +463,7 @@ $("list").addEventListener("toggle",e=>{const d=e.target;if(d.classList&&d.class
 function render(){renderPlayers();renderList();renderTally()}
 
 /* ---------- events ---------- */
-$("addForm").addEventListener("submit",e=>{e.preventDefault();start($("newName").value);$("newName").value=""});
+$("addForm").addEventListener("submit",e=>{e.preventDefault();start($("newName").value)});
 $("pchips").addEventListener("click",e=>{const b=e.target.closest("[data-me]");if(!b||!owner())return;view=b.dataset.me;if(owner())lsSet("prn13-me",view);if(results){results=false;syncMode()}render()});
 $("board").addEventListener("click",e=>{const b=e.target.closest("[data-del]");if(b)removePlayer(b.dataset.del)});
 $("codeBtn").addEventListener("click",importCode);
@@ -515,7 +495,7 @@ syncMode();
 const boardOnly=()=>location.hash==="#scoreboard";
 function applyHash(){document.body.classList.toggle("board-only",boardOnly());$("stFull").href=boardOnly()?"#":"#scoreboard";$("stFull").textContent=boardOnly()?"Back to the game":"Scoreboard only";render();if(boardOnly())window.scrollTo(0,0)}
 window.addEventListener("hashchange",applyHash);
-$("stCopy").addEventListener("click",async()=>{try{await navigator.clipboard.writeText("https://claude.ai/artifact/99EQTi33vbFEWPEyhsqn6A#scoreboard");toast("Scoreboard link copied")}catch(e){toast("Couldn't copy in this view")}});
+$("stCopy").addEventListener("click",async()=>{try{await navigator.clipboard.writeText(location.origin+location.pathname+"#scoreboard");toast("Scoreboard link copied")}catch(e){toast("Couldn't copy in this view")}});
 applyHash();
 }
 
