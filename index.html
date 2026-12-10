@@ -280,6 +280,7 @@ function decode(txt){const m=String(txt).trim().match(/PRN13\|([^|\n]{1,40})\|([
 /* role: owner (host) | member (signed-in, writes own) | viewer (plays on this device, sends a code) */
 /* privacy: players/{id} = public {name,created,n}; picks/{id} = private picks (host + that player only); standings/live = public scores written by the host's page */
 let uno=new Set(),role="viewer",db=null,uid=null,players={},picksMap={},stRows=[],actual={},view=null,filter="all",results=false;
+const seedUno=()=>S.forEach(x=>{if(x.c.length===1){actual[x.n]=x.c[0][0];uno.add(x.n)}});seedUno();
 let draft=lsGet("prn13-draft",null);if(draft){draft={name:cleanName(draft.name),picks:clean(draft.picks)};if(!draft.name)draft=null}if(!draft){const o=lsGet("prn13-picks",null);if(o&&Object.keys(o).length)draft={name:"Me",picks:o}}
 const owner=()=>role==="owner";
 const myId=()=>role==="member"?uid:role==="viewer"?"__me":null;
@@ -312,7 +313,7 @@ setTimeout(async()=>{
   let isO=false,w=null;
   if(user){try{isO=!!(await user.isOwner())}catch(e){}try{w=await user.can("data.write")}catch(e){}try{uid=await user.id()}catch(e){}}
   role=isO?"owner":(w!==false&&uid)?"member":"viewer";
-  players={};picksMap={};actual={};view=role==="viewer"?(draft?"__me":null):role==="member"?uid:lsGet("prn13-me",null);render();
+  players={};picksMap={};actual={};seedUno();view=role==="viewer"?(draft?"__me":null):role==="member"?uid:lsGet("prn13-me",null);render();
   let gotP=false,gotR=false;const ok=()=>{if(gotP&&gotR){clearTimeout(timer);setSync(owner()?"Live · you are the host":"Live scoreboard",true)}};
   db.collection("players").onSnapshot(snap=>{
     const next={};snap.docs.forEach(d=>{const v=d.data()||{};const path="players/"+d.id;
@@ -325,7 +326,7 @@ setTimeout(async()=>{
     for(const id in picksMap)if(pending("picks/"+id)&&!next[id])next[id]=picksMap[id];
     picksMap=next;render()},e=>{});
   db.doc("standings/live").onSnapshot(d=>{const v=d.exists?(d.data()||{}):{};stRows=Array.isArray(v.rows)?v.rows.slice(0,500).map(r=>({id:String(r.id||""),name:cleanName(r.name)||"Player",picks:Math.max(0,+r.picks||0),hit:Math.max(0,+r.hit||0),dec:Math.max(0,+r.dec||0)})):[];render()},e=>{});
-  db.doc("results/actual").onSnapshot(d=>{if(!pending("results/actual")){const v=d.exists?(d.data()||{}):{};actual=clean(v.winners);uno=new Set((Array.isArray(v.uno)?v.uno:[]).map(Number).filter(n=>n>=1&&n<=82&&actual[n]))}
+  db.doc("results/actual").onSnapshot(d=>{if(!pending("results/actual")){const v=d.exists?(d.data()||{}):{};actual=clean(v.winners);uno=new Set((Array.isArray(v.uno)?v.uno:[]).map(Number).filter(n=>n>=1&&n<=82&&actual[n]));seedUno()}
     if(!d.metadata.fromCache){gotR=true;ok()}render()},e=>{});
 },0);
 
